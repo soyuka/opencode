@@ -51,6 +51,7 @@ import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { Ripgrep } from "@opencode-ai/core/ripgrep"
 import { Format } from "../../src/format"
 import { TestInstance } from "../fixture/fixture"
+import { groupsServer } from "../fixture/mcp-groups-server"
 import { awaitWithTimeout, pollWithTimeout, testEffect } from "../lib/effect"
 import { reply, TestLLMServer } from "../lib/llm-server"
 import { RuntimeFlags } from "@/effect/runtime-flags"
@@ -2467,4 +2468,49 @@ noLLMServer.instance(
       }
     }),
   30_000,
+)
+
+const withRealMcp = testEffect(
+  LayerNode.compile(LayerNode.group([promptRoot, testLLMServerNode]), [
+    [SessionSummary.node, summary],
+    [LSP.node, lsp],
+    [RuntimeFlags.node, runtimeFlags],
+  ] as const),
+)
+
+withRealMcp.instance(
+  "tools loaded from an MCP group are callable in the next step of the same turn",
+  () =>
+    Effect.gen(function* () {
+      const server = yield* groupsServer({ extension: true })
+      const { llm } = yield* useServerConfig((url) => ({
+        ...providerCfg(url),
+        experimental: { mcp_groups: true },
+        mcp: { "book-api": { type: "remote" as const, url: server.url, oauth: false as const } },
+      }))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({
+        title: "Groups",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* user(chat.id, "read a book")
+      yield* llm.tool("book-api_load_group", { name: "books" })
+      yield* llm.tool("book-api_read_book", {})
+      yield* llm.text("done")
+
+      yield* prompt.loop({ sessionID: chat.id })
+
+      const names = (hit: { body: Record<string, unknown> }) =>
+        ((hit.body.tools ?? []) as Array<{ function: { name: string } }>).map((item) => item.function.name)
+      const hits = yield* llm.hits
+      expect(hits).toHaveLength(3)
+      expect(names(hits[0])).toContain("book-api_load_group")
+      expect(names(hits[0])).not.toContain("book-api_read_book")
+      expect(names(hits[1])).toContain("book-api_read_book")
+      expect(server.wire.filter((message) => message.method === "tools/call").map((m) => m.params?.name)).toEqual([
+        "read_book",
+      ])
+    }),
+  15_000,
 )

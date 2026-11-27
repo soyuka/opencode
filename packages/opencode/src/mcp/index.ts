@@ -32,6 +32,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { McpCatalog } from "./catalog"
+import { McpGroups } from "./groups"
 import { McpEvent } from "@opencode-ai/schema/mcp-event"
 import { McpBrowser } from "./browser"
 
@@ -72,8 +73,11 @@ export class NotFoundError extends Schema.TaggedErrorClass<NotFoundError>()("MCP
 
 type MCPClient = Client
 
-function createClient(directory: string) {
-  const client = new Client({ name: "opencode", version: InstallationVersion }, CLIENT_OPTIONS)
+function createClient(directory: string, groups: boolean) {
+  const info = { name: "opencode", version: InstallationVersion }
+  const client = groups
+    ? new McpGroups.GroupsClient(info, McpGroups.options(CLIENT_OPTIONS))
+    : new Client(info, CLIENT_OPTIONS)
   client.setRequestHandler(ListRootsRequestSchema, () =>
     Promise.resolve({ roots: [{ uri: pathToFileURL(directory).href }] }),
   )
@@ -145,6 +149,7 @@ interface State {
   clients: Record<string, MCPClient>
   defs: Record<string, MCPToolDef[]>
   instructions: Record<string, string>
+  groups: Record<string, McpGroups.Loaded>
 }
 
 export interface ServerInstructions {
@@ -208,6 +213,8 @@ const layer = Layer.effect(
     const auth = yield* McpAuth.Service
     const events = yield* EventV2Bridge.Service
     const browser = yield* McpBrowser.Service
+    const cfgSvc = yield* Config.Service
+    const groupsEnabled = cfgSvc.get().pipe(Effect.map((cfg) => cfg.experimental?.mcp_groups === true))
 
     type Transport = StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport
 
@@ -217,12 +224,13 @@ const layer = Layer.effect(
      */
     const connectTransport = Effect.fn("MCP.connectTransport")(function* (transport: Transport, timeout: number) {
       const directory = yield* InstanceState.directory
+      const groups = yield* groupsEnabled
       return yield* Effect.acquireUseRelease(
         Effect.succeed(transport),
         (t) =>
           Effect.tryPromise({
             try: () => {
-              const client = createClient(directory)
+              const client = createClient(directory, groups)
               return withTimeout(client.connect(t), timeout).then(() => client)
             },
             catch: (e) => (e instanceof Error ? e : new Error(String(e))),
@@ -413,8 +421,6 @@ const layer = Layer.effect(
         })
       }),
     )
-    const cfgSvc = yield* Config.Service
-
     const descendants = Effect.fnUntraced(
       function* (pid: number) {
         if (process.platform === "win32") return [] as number[]
@@ -459,6 +465,14 @@ const layer = Layer.effect(
       )
 
       if (!client.getServerCapabilities()?.tools) return
+      if (client instanceof McpGroups.GroupsClient && client.enabled) {
+        client.attach(name, (s.groups[name] ??= new Map()), async () => {
+          if (s.clients[name] !== client || s.status[name]?.status !== "connected") return
+          s.defs[name] = client.defs()
+          await bridge.promise(events.publish(ToolsChanged, { server: name }).pipe(Effect.ignore))
+        })
+        s.defs[name] = client.defs()
+      }
       client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
         if (s.clients[name] !== client || s.status[name]?.status !== "connected") return
 
@@ -500,6 +514,7 @@ const layer = Layer.effect(
           clients: {},
           defs: {},
           instructions: {},
+          groups: {},
         }
 
         yield* Effect.forEach(
@@ -848,10 +863,11 @@ const layer = Layer.effect(
         requestInit: mcpConfig.headers ? { headers: mcpConfig.headers } : undefined,
       })
       const directory = yield* InstanceState.directory
+      const groups = yield* groupsEnabled
 
       return yield* Effect.tryPromise({
         try: () => {
-          const client = createClient(directory)
+          const client = createClient(directory, groups)
           return client.connect(transport).then(async () => {
             await authProvider.commit()
             return { authorizationUrl: "", oauthState, client } satisfies AuthResult
