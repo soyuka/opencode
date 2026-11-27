@@ -186,6 +186,10 @@ export const Info = Schema.Struct({
         description:
           "Enable the draft MCP groups extension (io.modelcontextprotocol/groups) for servers advertising it",
       }),
+      mcp_groups_catalog: Schema.optional(Schema.Literals(["inline", "search"])).annotate({
+        description:
+          "How MCP groups reach the model: listed in the load_group description (inline) or looked up with a find_groups tool (search)",
+      }),
       policies: Schema.optional(Schema.mutable(Schema.Array(ConfigExperimental.Policy))).annotate({
         description: "Policy statements applied to supported resources, such as provider access",
       }),

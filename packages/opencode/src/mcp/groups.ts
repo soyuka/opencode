@@ -17,6 +17,11 @@ import { McpCatalog } from "./catalog"
 
 export const EXTENSION = "io.modelcontextprotocol/groups"
 export const LOAD_TOOL = "load_group"
+export const FIND_TOOL = "find_groups"
+const FOUND_LIMIT = 10
+
+/** inline lists every group in the load_group description, search keeps them behind find_groups. */
+export type Catalog = "inline" | "search"
 
 const META = { "io.modelcontextprotocol/clientCapabilities": { extensions: { [EXTENSION]: {} } } }
 const SCOPED = new Set(["tools/list", "tools/call", "groups/list", "groups/get"])
@@ -53,6 +58,14 @@ export class GroupsClient extends Client {
   private listed: Tool[] = []
   private pending: Tool[] = []
 
+  constructor(
+    info: ConstructorParameters<typeof Client>[0],
+    options: ClientOptions,
+    private readonly catalogMode: Catalog = "inline",
+  ) {
+    super(info, options)
+  }
+
   get enabled() {
     return !!this.getServerCapabilities()?.extensions?.[EXTENSION]
   }
@@ -86,6 +99,10 @@ export class GroupsClient extends Client {
       const args = request.params.arguments as Record<string, unknown> | undefined
       return this.load(args?.name, options) as Promise<SchemaOutput<T>>
     }
+    if (this.catalogMode === "search" && request.method === "tools/call" && request.params?.name === FIND_TOOL) {
+      const args = request.params.arguments as Record<string, unknown> | undefined
+      return Promise.resolve(this.find(args?.query)) as Promise<SchemaOutput<T>>
+    }
     const scoped = { ...request, params: { ...request.params, _meta: { ...request.params?._meta, ...META } } }
     const result = super.request(scoped, resultSchema, options)
     if (request.method !== "tools/list") return result
@@ -118,6 +135,26 @@ export class GroupsClient extends Client {
     for (const result of this.loaded.values())
       for (const tool of result.tools ?? []) if (!tools.has(tool.name)) tools.set(tool.name, tool as Tool)
     tools.delete(LOAD_TOOL)
+    tools.delete(FIND_TOOL)
+    if (this.catalogMode === "search")
+      return [
+        ...tools.values(),
+        {
+          name: FIND_TOOL,
+          description:
+            "Find groups of this server's tools whose name or description matches the query, such as a resource type.",
+          inputSchema: {
+            type: "object" as const,
+            properties: { query: { type: "string" } },
+            required: ["query"],
+          },
+        },
+        {
+          name: LOAD_TOOL,
+          description: `Load a group of this server's tools by name so they become callable in your next step. Use ${FIND_TOOL} to look up group names.`,
+          inputSchema: { type: "object" as const, properties: { name: { type: "string" } }, required: ["name"] },
+        },
+      ]
     return [
       ...tools.values(),
       {
@@ -133,6 +170,35 @@ export class GroupsClient extends Client {
         },
       },
     ]
+  }
+
+  private find(query: unknown): CallToolResult {
+    if (typeof query !== "string") throw new Error(`${FIND_TOOL} requires a query`)
+    // Any word counts, ranked by hits then by name: models phrase intents ("create review"), not group names.
+    // Plural words match singular names: an API lists "books", its group is "book".
+    const words = [
+      ...new Set(
+        query
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((word) => word.length > 2)
+          .map((word) => word.replace(/s$/, "")),
+      ),
+    ]
+    const text = (group: Group) => `${group.name} ${group.title ?? ""} ${group.description ?? ""}`.toLowerCase()
+    const found = this.catalog()
+      .map((group) => ({
+        group,
+        hits: words.filter((word) => text(group).includes(word)).length,
+        named: words.includes(group.name.toLowerCase().replace(/s$/, "")),
+      }))
+      .filter((match) => match.hits > 0)
+      .sort((a, b) => b.hits - a.hits || Number(b.named) - Number(a.named))
+      .slice(0, FOUND_LIMIT)
+      .map((match) => match.group)
+    return {
+      content: [{ type: "text", text: found.length ? found.map(line).join("\n") : `No group matches ${query}.` }],
+    }
   }
 
   private async load(name: unknown, options?: RequestOptions): Promise<CallToolResult> {

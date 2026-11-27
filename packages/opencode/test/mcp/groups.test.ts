@@ -204,3 +204,43 @@ it.instance(
     }),
   groupsOn,
 )
+
+it.instance(
+  "search catalog: load_group lists no group and find_groups looks them up",
+  () =>
+    Effect.gen(function* () {
+      const server = yield* groupsServer({ extension: true })
+      const mcp = yield* MCP.Service
+      yield* mcp.add("book-api", remote(server.url))
+
+      const tools = yield* mcp.tools()
+      expect(Object.keys(tools)).toEqual(["book-api_read_api_resource", "book-api_find_groups", "book-api_load_group"])
+      const loader = tools["book-api_load_group"].def
+      expect(loader.description).not.toContain("books")
+      expect(loader.inputSchema).toEqual({
+        type: "object",
+        properties: { name: { type: "string" } },
+        required: ["name"],
+      })
+
+      const found = yield* execute(tools["book-api_find_groups"], { query: "Books" })
+      expect(found).toEqual({ content: [{ type: "text", text: "- books: Book operations" }] })
+      const none = yield* execute(tools["book-api_find_groups"], { query: "invoices" })
+      expect(none).toEqual({ content: [{ type: "text", text: "No group matches invoices." }] })
+      expect(methods(server.wire).filter((method) => method === "tools/call")).toHaveLength(0)
+
+      yield* execute(tools["book-api_load_group"], { name: "books" })
+      expect(Object.keys(yield* mcp.tools())).toEqual([
+        "book-api_read_api_resource",
+        "book-api_read_book",
+        "book-api_create_book",
+        "book-api_find_groups",
+        "book-api_load_group",
+      ])
+      const child = yield* execute(tools["book-api_find_groups"], { query: "create review" })
+      expect(child).toEqual({ content: [{ type: "text", text: "- reviews: Book reviews" }] })
+      const ranked = yield* execute(tools["book-api_find_groups"], { query: "book reviews" })
+      expect(ranked).toEqual({ content: [{ type: "text", text: "- reviews: Book reviews\n- books: Book operations" }] })
+    }),
+  { config: { experimental: { mcp_groups: true, mcp_groups_catalog: "search" } } },
+)

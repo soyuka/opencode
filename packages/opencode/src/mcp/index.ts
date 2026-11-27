@@ -73,10 +73,10 @@ export class NotFoundError extends Schema.TaggedErrorClass<NotFoundError>()("MCP
 
 type MCPClient = Client
 
-function createClient(directory: string, groups: boolean) {
+function createClient(directory: string, groups: McpGroups.Catalog | undefined) {
   const info = { name: "opencode", version: InstallationVersion }
   const client = groups
-    ? new McpGroups.GroupsClient(info, McpGroups.options(CLIENT_OPTIONS))
+    ? new McpGroups.GroupsClient(info, McpGroups.options(CLIENT_OPTIONS), groups)
     : new Client(info, CLIENT_OPTIONS)
   client.setRequestHandler(ListRootsRequestSchema, () =>
     Promise.resolve({ roots: [{ uri: pathToFileURL(directory).href }] }),
@@ -214,7 +214,13 @@ const layer = Layer.effect(
     const events = yield* EventV2Bridge.Service
     const browser = yield* McpBrowser.Service
     const cfgSvc = yield* Config.Service
-    const groupsEnabled = cfgSvc.get().pipe(Effect.map((cfg) => cfg.experimental?.mcp_groups === true))
+    const groupsEnabled = cfgSvc
+      .get()
+      .pipe(
+        Effect.map((cfg) =>
+          cfg.experimental?.mcp_groups === true ? (cfg.experimental.mcp_groups_catalog ?? "inline") : undefined,
+        ),
+      )
 
     type Transport = StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport
 
