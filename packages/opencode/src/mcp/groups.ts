@@ -142,7 +142,7 @@ export class GroupsClient extends Client {
         {
           name: FIND_TOOL,
           description:
-            "Find groups of this server's tools whose name or description matches the query, such as a resource type.",
+            "Find groups of this server's tools whose name or description matches the query, such as a resource type. An empty query lists every group name.",
           inputSchema: {
             type: "object" as const,
             properties: { query: { type: "string" } },
@@ -185,8 +185,12 @@ export class GroupsClient extends Client {
           .map((word) => word.replace(/s$/, "")),
       ),
     ]
+    const catalog = this.catalog()
+    // Names only: a model that cannot name a group otherwise fishes with "a" or "*", and descriptions would grow like inline.
+    const names = `Groups: ${catalog.map((group) => group.name).join(", ")}`
+    if (words.length === 0) return { content: [{ type: "text", text: names }] }
     const text = (group: Group) => `${group.name} ${group.title ?? ""} ${group.description ?? ""}`.toLowerCase()
-    const found = this.catalog()
+    const found = catalog
       .map((group) => ({
         group,
         hits: words.filter((word) => text(group).includes(word)).length,
@@ -197,7 +201,7 @@ export class GroupsClient extends Client {
       .slice(0, FOUND_LIMIT)
       .map((match) => match.group)
     return {
-      content: [{ type: "text", text: found.length ? found.map(line).join("\n") : `No group matches ${query}.` }],
+      content: [{ type: "text", text: found.length ? found.map(line).join("\n") : `No group matches ${query}. ${names}` }],
     }
   }
 

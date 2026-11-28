@@ -225,8 +225,13 @@ it.instance(
 
       const found = yield* execute(tools["book-api_find_groups"], { query: "Books" })
       expect(found).toEqual({ content: [{ type: "text", text: "- books: Book operations" }] })
+      expect(tools["book-api_find_groups"].def.description).toContain("An empty query lists every group name.")
       const none = yield* execute(tools["book-api_find_groups"], { query: "invoices" })
-      expect(none).toEqual({ content: [{ type: "text", text: "No group matches invoices." }] })
+      expect(none).toEqual({ content: [{ type: "text", text: "No group matches invoices. Groups: books, authors" }] })
+      for (const query of ["", "*", "a"]) {
+        const all = yield* execute(tools["book-api_find_groups"], { query })
+        expect(all).toEqual({ content: [{ type: "text", text: "Groups: books, authors" }] })
+      }
       expect(methods(server.wire).filter((method) => method === "tools/call")).toHaveLength(0)
 
       yield* execute(tools["book-api_load_group"], { name: "books" })
